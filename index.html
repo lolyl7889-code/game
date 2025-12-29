@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>لعبة: تفادي فقاعات الدردشة</title>
+<style>
+  html,body { height:100%; margin:0; font-family: "Segoe UI", Tahoma, Arial; background: linear-gradient(180deg,#130f2b,#2b1f4a); color:#fff; }
+  #gameWrap { display:flex; align-items:center; justify-content:center; height:100%; }
+  canvas { background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01)); border-radius:12px; box-shadow: 0 10px 30px rgba(0,0,0,0.6); }
+  .ui {
+    position: absolute; top:20px; left:20px; z-index:10;
+    background: rgba(0,0,0,0.25); padding:10px 12px; border-radius:8px;
+    backdrop-filter: blur(3px);
+  }
+  .centerScreen {
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center; z-index:20;
+  }
+  .panel {
+    background: linear-gradient(180deg,#3b2a6a,#5e3fa2); padding:18px; border-radius:14px; text-align:center;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.6);
+  }
+  button {
+    margin-top:10px; padding:8px 14px; border-radius:8px; border: none; cursor:pointer;
+    background: #ffd166; color:#111; font-weight:700;
+  }
+  .small { font-size:14px; opacity:0.9; }
+  #touchHint { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.25); padding:8px 12px; border-radius:10px; font-size:13px; }
+  @media (max-width:600px){
+    canvas { width:92vw; height:60vh; }
+  }
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div class="ui" id="hud">
+    <div>النتيجة: <span id="score">0</span></div>
+    <div class="small">السرعة: <span id="spd">1.0</span></div>
+  </div>
+
+  <canvas id="game" width="800" height="500"></canvas>
+
+  <div class="centerScreen" id="startScreen">
+    <div class="panel">
+      <h2>تفادى فقاعات الدردشة</h2>
+      <p class="small">حرك الشخصية ← → بالكيبورد أو المس الشاشة على الموبايل</p>
+      <button id="startBtn">ابدأ اللعبة</button>
+    </div>
+  </div>
+
+  <div class="centerScreen" id="gameOverScreen" style="display:none;">
+    <div class="panel">
+      <h2 id="finalTitle">انتهت اللعبة</h2>
+      <p class="small">نتيجتك: <strong id="finalScore">0</strong></p>
+      <button id="restartBtn">إعادة التشغيل</button>
+    </div>
+  </div>
+
+  <div id="touchHint" style="display:none;">اسحب لليسار/اليمين للتحكم</div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  // عناصر واجهة
+  const startScreen = document.getElementById('startScreen');
+  const startBtn = document.getElementById('startBtn');
+  const gameOverScreen = document.getElementById('gameOverScreen');
+  const finalScoreEl = document.getElementById('finalScore');
+  const restartBtn = document.getElementById('restartBtn');
+  const scoreEl = document.getElementById('score');
+  const spdEl = document.getElementById('spd');
+  const touchHint = document.getElementById('touchHint');
+
+  // إعدادات اللعبة
+  let W = canvas.width, H = canvas.height;
+  function resizeCanvas() {
+    // keep internal resolution fixed but allow CSS scaling on small screens
+    const ratio = window.devicePixelRatio || 1;
+    // no resizing internal to avoid blurriness for simplicity
+    // adjust canvas CSS size if narrower screen
+    if (window.innerWidth < 700) {
+      canvas.style.width = Math.min(window.innerWidth - 20, 900) + 'px';
+      canvas.style.height = (canvas.width * (H/W)) + 'px';
+    } else {
+      canvas.style.width = '';
+      canvas.style.height = '';
+    }
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  // حالة اللعبة
+  let running=false, score=0, speedMultiplier=1, spawnTimer=0, spawnInterval=1000, lastTime=0;
+  let bubbles = [];
+  const maxBubbles = 120;
+
+  // اللاعب
+  const player = {
+    x: W/2 - 30,
+    y: H - 70,
+    w: 60,
+    h: 40,
+    speed: 420, // px/sec
+    color: '#ffd166'
+  };
+
+  // تحكم
+  const keys = { left:false, right:false };
+  window.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+  });
+  window.addEventListener('keyup', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+  });
+
+  // دعم اللمس: اسحب لتحريك اللاعب
+  let touchActive = false, lastTouchX = 0;
+  canvas.addEventListener('touchstart', e => {
+    if (e.touches.length > 0) {
+      touchActive = true;
+      lastTouchX = e.touches[0].clientX;
+      touchHint.style.display = 'block';
+    }
+  }, {passive:true});
+  canvas.addEventListener('touchmove', e => {
+    if (!touchActive) return;
+    const t = e.touches[0];
+    const dx = t.clientX - lastTouchX;
+    // تحوّل dx من CSS pixels إلى canvas space proportionally
+    const rect = canvas.getBoundingClientRect();
+    const scale = canvas.width / rect.width;
+    player.x += dx * scale;
+    lastTouchX = t.clientX;
+    e.preventDefault();
+  }, {passive:false});
+  canvas.addEventListener('touchend', e => {
+    touchActive = false;
+    setTimeout(()=> touchHint.style.display = 'none', 1500);
+  });
+
+  // توليد فقاعات دردشة (التمثيل: دوائر مع مستطيل صغير كـ "tail")
+  function spawnBubble() {
+    if (bubbles.length >= maxBubbles) return;
+    const radius = randRange(18, 42);
+    const x = randRange(radius + 10, W - radius - 10);
+    const textOptions = ['hi','...','ok','؟','lol','👋','!','تع'];
+    const txt = textOptions[Math.floor(Math.random()*textOptions.length)];
+    const speed = randRange(60, 160) * speedMultiplier;
+    const rot = randRange(-0.4,0.4);
+    bubbles.push({ x, y: -radius-20, r: radius, txt, speed, rot, wobble: Math.random()*2000 });
+  }
+
+  function randRange(a,b){ return Math.random()*(b-a)+a; }
+
+  // كشف تصادم: دائرة-مستطيل تقريبًا
+  function circleRectCollision(cx,cy,cr, rx,ry,rw,rh){
+    // أقرب نقطة على المستطيل إلى مركز الدائرة
+    const nearestX = Math.max(rx, Math.min(cx, rx+rw));
+    const nearestY = Math.max(ry, Math.min(cy, ry+rh));
+    const dx = cx - nearestX;
+    const dy = cy - nearestY;
+    return (dx*dx + dy*dy) < (cr*cr);
+  }
+
+  // إعادة تهيئة
+  function resetGame(){
+    bubbles = [];
+    score = 0;
+    speedMultiplier = 1;
+    spawnInterval = 1000; // ms
+    spawnTimer = 0;
+    player.x = W/2 - player.w/2;
+    scoreEl.textContent = score;
+    spdEl.textContent = speedMultiplier.toFixed(2);
+  }
+
+  // بدء وإعادة تشغيل
+  startBtn.addEventListener('click', () => {
+    startScreen.style.display = 'none';
+    gameOverScreen.style.display = 'none';
+    startGame();
+  });
+  restartBtn.addEventListener('click', () => {
+    gameOverScreen.style.display = 'none';
+    startGame();
+  });
+
+  function startGame(){
+    resetGame();
+    running = true;
+    lastTime = performance.now();
+    requestAnimationFrame(loop);
+  }
+
+  function endGame(){
+    running = false;
+    finalScoreEl.textContent = score;
+    gameOverScreen.style.display = 'flex';
+  }
+
+  // لفة اللعبة
+  function loop(ts){
+    if (!running) return;
+    const dt = Math.min(50, ts - lastTime); // ms, clamp
+    lastTime = ts;
+
+    update(dt/1000);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // تحديث منطق اللعبة
+  function update(dt){
+    // حركة اللاعب
+    let mv = 0;
+    if (keys.left) mv -= 1;
+    if (keys.right) mv += 1;
+    // player moves
+    player.x += mv * player.speed * dt;
+    // clamp
+    if (player.x < 6) player.x = 6;
+    if (player.x + player.w > W-6) player.x = W - player.w - 6;
+
+    // spawner
+    spawnTimer += dt*1000;
+    // مع الوقت نصغر الفاصل ونزيد السرعة
+    const difficulty = 1 + Math.floor(score / 10) * 0.08; // يرتفع تدريجياً
+    speedMultiplier = 1 + (score/25);
+    spdEl.textContent = speedMultiplier.toFixed(2);
+
+    if (spawnTimer >= spawnInterval / Math.max(0.6, difficulty)) {
+      spawnTimer = 0;
+      spawnBubble();
+      // تقلل الفاصل تدريجياً للزيادة صعوبة
+      spawnInterval = Math.max(350, spawnInterval * 0.995);
+    }
+
+    // تحديث فقاعات
+    for (let i = bubbles.length-1; i >=0; i--){
+      const b = bubbles[i];
+      // حركة رأسية + هزاز بسيط
+      b.y += b.speed * dt;
+      b.x += Math.sin((performance.now() + b.wobble)/400 + b.rot) * 10 * dt * speedMultiplier;
+
+      // إذا خرجت من الشاشة -> ازلها و زد النتيجة
+      if (b.y - b.r > H) {
+        bubbles.splice(i,1);
+        score += 1;
+        scoreEl.textContent = score;
+        continue;
+      }
+
+      // تصادم مع اللاعب
+      if (circleRectCollision(b.x, b.y, b.r, player.x, player.y, player.w, player.h)) {
+        // تأثير تصادم: نهاية اللعبة
+        endGame();
+        return;
+      }
+    }
+  }
+
+  // رسم
+  function draw(){
+    // خلفية
+    ctx.clearRect(0,0,W,H);
+    // gradient subtle
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'rgba(255,255,255,0.02)');
+    g.addColorStop(1,'rgba(0,0,0,0.06)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+
+    // رسم فقاعات (من الخلف للأمام)
+    for (let b of bubbles){
+      drawBubble(b);
+    }
+
+    // رسم اللاعب
+    drawPlayer();
+
+    // small hint text
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.font = '12px Arial';
+    ctx.fillText('تفادى الفقاعات الزرقاء!', 10, H - 10);
+  }
+
+  function drawPlayer(){
+    // ظل
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(player.x, player.y + player.h - 6, player.w, 8);
+    ctx.restore();
+
+    // جسم
+    ctx.save();
+    // rounded rect
+    roundRect(ctx, player.x, player.y, player.w, player.h, 10);
+    ctx.fillStyle = player.color;
+    ctx.fill();
+    // عيون أو أيقونة بسيطة
+    ctx.fillStyle = '#111';
+    ctx.fillRect(player.x + 12, player.y + 10, 8, 8);
+    ctx.fillRect(player.x + player.w - 20, player.y + 10, 8, 8);
+    ctx.restore();
+  }
+
+  function drawBubble(b){
+    ctx.save();
+    // shadow
+    ctx.beginPath();
+    ctx.ellipse(b.x + 6, b.y + 8, b.r*0.9, b.r*0.5, 0, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fill();
+
+    // bubble main
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+    // gradient blue-ish
+    const grad = ctx.createLinearGradient(b.x - b.r, b.y - b.r, b.x + b.r, b.y + b.r);
+    grad.addColorStop(0, '#cfe9ff');
+    grad.addColorStop(1, '#7fb8ff');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // tail (little rectangle triangle)
+    ctx.beginPath();
+    ctx.moveTo(b.x + b.r*0.5, b.y + b.r*0.6);
+    ctx.lineTo(b.x + b.r*0.85, b.y + b.r*1.05);
+    ctx.lineTo(b.x + b.r*0.2, b.y + b.r*1.0);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // نص داخل الفقاعة
+    ctx.fillStyle = '#04304e';
+    const fontSize = Math.max(12, Math.floor(b.r/2.3));
+    ctx.font = `${fontSize}px Arial`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(b.txt, b.x, b.y);
+    ctx.restore();
+  }
+
+  // رسم مستطيل بزوايا مدوّرة
+  function roundRect(ctx, x, y, w, h, r) {
+    if (w < 2*r) r = w/2;
+    if (h < 2*r) r = h/2;
+    ctx.beginPath();
+    ctx.moveTo(x+r, y);
+    ctx.arcTo(x+w, y, x+w, y+h, r);
+    ctx.arcTo(x+w, y+h, x, y+h, r);
+    ctx.arcTo(x, y+h, x, y, r);
+    ctx.arcTo(x, y, x+w, y, r);
+    ctx.closePath();
+  }
+
+  // بداية العرض أو اخترت أن تبدأ
+  // عند التحميل، عرض مؤشر اللمس على الجوال
+  function detectMobile(){
+    const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    if (isTouch) touchHint.style.display = 'block';
+  }
+  detectMobile();
+
+  // helper: ضبط W,H لو أردنا تغيير الحجم داخليًا (حاليًا ثابت)
+  // لو حبيت نخلي اللعب يقابل أيشاشة، ممكن نعمل scale لكن أبقيته ثابت لعمر التنفيذ السريع.
+
+  // ضبط canvas resolution to be sharp on hi-dpi
+  (function adjustForHiDPI(){
+    const ratio = window.devicePixelRatio || 1;
+    if (ratio === 1) return;
+    const oldW = canvas.width, oldH = canvas.height;
+    canvas.width = oldW * ratio;
+    canvas.height = oldH * ratio;
+    canvas.style.width = oldW + 'px';
+    canvas.style.height = oldH + 'px';
+    ctx.scale(ratio, ratio);
+    W = oldW; H = oldH;
+  })();
+
+})();
+</script>
+</body>
+</html>
